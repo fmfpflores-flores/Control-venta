@@ -1,0 +1,861 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no" />
+<meta name="theme-color" content="#14181F" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<title>Panel de Ventas</title>
+<style>
+  :root{
+    --bg:#14181F; --panel:#1B2130; --panel2:#232A3B; --paper:#F5F2EA;
+    --paperMuted:#8A8272; --ink:#1B2430; --text:#F5F2EA; --sub:#6B7280;
+    --green:#3F8F5F; --coral:#E0693E; --gold:#D9A441;
+  }
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{ margin:0; background:var(--bg); font-family:system-ui,-apple-system,sans-serif; }
+  #root{ min-height:100vh; }
+  .wrap{ max-width:28rem; margin:0 auto; padding-bottom:6rem; min-height:100vh; }
+  .mono{ font-family:ui-monospace,Menlo,Consolas,monospace; }
+  .btn{ cursor:pointer; border:none; background:none; font:inherit; color:inherit; }
+  .btn:active{ transform:scale(.96); }
+  .row{ display:flex; align-items:center; }
+  .between{ justify-content:space-between; }
+  .center{ justify-content:center; }
+  .card{ background:var(--panel); border-radius:.6rem; }
+  .modal-overlay{ position:fixed; inset:0; background:rgba(0,0,0,.55); z-index:20; display:flex; align-items:flex-end; justify-content:center; }
+  .modal{ width:100%; max-width:28rem; background:var(--panel); border-radius:1rem 1rem 0 0; padding:1.25rem 1.25rem 2rem; max-height:82vh; overflow-y:auto; }
+  .fab{ position:fixed; bottom:1.5rem; right:1.5rem; width:3.5rem; height:3.5rem; border-radius:9999px; display:flex; align-items:center; justify-content:center; background:var(--gold); color:var(--ink); box-shadow:0 8px 24px rgba(0,0,0,.4); z-index:10; }
+  input{ font:inherit; width:100%; }
+  input[type=date]{ color-scheme:dark; }
+  .field{ background:var(--panel2); border-radius:.6rem; padding:.6rem .75rem; }
+  .label{ font-size:11px; text-transform:uppercase; letter-spacing:.05em; color:var(--sub); }
+  @media print{
+    body *{ visibility:hidden; }
+    #resumen-imprimible, #resumen-imprimible *{ visibility:visible; }
+    #resumen-imprimible{ display:block !important; position:absolute; top:0; left:0; width:100%; }
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script>
+/* ================= Utilidades y datos base ================= */
+const MESES = ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
+const DIAS_SEMANA = ["Dom","Lun","Mar","Mié","Jue","Vie","Sáb"];
+
+const FESTIVOS_SEVILLA_2026 = [
+  "2026-01-01","2026-01-06","2026-02-28","2026-04-02","2026-04-03",
+  "2026-04-22","2026-05-01","2026-06-04","2026-08-15","2026-10-12",
+  "2026-11-02","2026-12-07","2026-12-08","2026-12-25",
+];
+
+const STORAGE_KEY = "panel-ventas-datos";
+function cargarDatos(){
+  try{ const raw = localStorage.getItem(STORAGE_KEY); return raw ? JSON.parse(raw) : null; }
+  catch(e){ return null; }
+}
+function guardarDatos(data){
+  try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); }
+  catch(e){ console.error("Error al guardar", e); }
+}
+
+function monthKey(date){ return date.getFullYear() + "-" + String(date.getMonth()+1).padStart(2,"0"); }
+function toISO(date){ return date.toISOString().slice(0,10); }
+function todayISO(){ return toISO(new Date()); }
+function fmtMoney(n){ return Number(n||0).toLocaleString("es-ES",{style:"currency",currency:"EUR",minimumFractionDigits:0,maximumFractionDigits:2}); }
+function fmtPct(n){ return (Number(n)||0).toFixed(2) + "%"; }
+function fmtCompact(n){ n = Number(n)||0; if(Math.abs(n)>=1000) return (Math.round(n/100)/10)+"k€"; return Math.round(n)+"€"; }
+function niceCeil(v){
+  if(v<=0) return 1;
+  const exp = Math.pow(10, Math.floor(Math.log10(v)));
+  const frac = v/exp;
+  let niceFrac;
+  if(frac<=1) niceFrac=1; else if(frac<=2) niceFrac=2; else if(frac<=5) niceFrac=5; else niceFrac=10;
+  return niceFrac*exp;
+}
+function daysInMonth(year,month){ return new Date(year, month+1, 0).getDate(); }
+function isWeekday(date){ const d = date.getDay(); return d>=1 && d<=5; }
+function isWorkday(date, festivos){ return isWeekday(date) && festivos.indexOf(toISO(date))===-1; }
+function esc(s){ return String(s).replace(/'/g,"&#39;"); }
+
+/* ================= Iconos SVG inline (sin librerías) ================= */
+const ICONS = {
+  plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+  x: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+  check: '<polyline points="20 6 9 17 4 12"/>',
+  chevronLeft: '<polyline points="15 18 9 12 15 6"/>',
+  chevronRight: '<polyline points="9 18 15 12 9 6"/>',
+  trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 011-1h4a1 1 0 011 1v2"/>',
+  pencil: '<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4z"/>',
+  target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.4"/>',
+  calendarOff: '<rect x="3" y="5" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="4" y1="3" x2="20" y2="21"/>',
+  barChart: '<line x1="12" y1="20" x2="12" y2="10"/><line x1="18" y1="20" x2="18" y2="4"/><line x1="6" y1="20" x2="6" y2="16"/>',
+  listChecks: '<line x1="4" y1="6" x2="6" y2="6"/><line x1="4" y1="12" x2="6" y2="12"/><line x1="4" y1="18" x2="6" y2="18"/><line x1="10" y1="6" x2="20" y2="6"/><line x1="10" y1="12" x2="20" y2="12"/><line x1="10" y1="18" x2="20" y2="18"/>',
+  fileText: '<path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>'
+};
+function icon(name, size, color){
+  size = size || 16; color = color || "currentColor";
+  return '<svg width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="'+color+'" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;vertical-align:middle">'+ICONS[name]+'</svg>';
+}
+
+function computeChartScale(maxVal){
+  const baseStep = 10000;
+  const maxTicks = 9;
+  let step = baseStep;
+  let topValue = Math.ceil(Math.max(maxVal,1) / step) * step;
+  while(topValue/step > maxTicks){
+    const factor = Math.round(step/baseStep);
+    if(factor===1) step = baseStep*2;
+    else if(factor===2) step = baseStep*5;
+    else if(factor===5) step = baseStep*10;
+    else step = step*2;
+    topValue = Math.ceil(maxVal/step)*step;
+  }
+  const ticks = [];
+  for(let v=0; v<=topValue+0.01; v+=step) ticks.push(Math.round(v));
+  return { step:step, topValue:topValue, ticks:ticks };
+}
+
+function chartAxesSVG(data, objetivoMensual){
+  const w=640,h=280, padL=58, padR=16, padT=18, padB=30;
+  const plotW = w-padL-padR, plotH = h-padT-padB;
+  let maxVal = 1;
+  data.forEach(function(d){ maxVal = Math.max(maxVal, d.Real, d.RitmoObjetivo); });
+  if(objetivoMensual>0) maxVal = Math.max(maxVal, objetivoMensual);
+  const scale = computeChartScale(maxVal);
+  const stepX = data.length>1 ? plotW/(data.length-1) : 0;
+  function X(i){ return padL+i*stepX; }
+  function Y(v){ return padT+plotH-(v/scale.topValue)*plotH; }
+  return { w:w,h:h,padL:padL,padR:padR,padT:padT,padB:padB,plotW:plotW,plotH:plotH,scale:scale,stepX:stepX,X:X,Y:Y };
+}
+
+function miniChartSVG(data, colorReal, colorObj, objetivoMensual){
+  const ax = chartAxesSVG(data, objetivoMensual);
+  const ptsReal = data.map(function(d,i){ return ax.X(i)+","+ax.Y(d.Real); }).join(" ");
+  const ptsObj = data.map(function(d,i){ return ax.X(i)+","+ax.Y(d.RitmoObjetivo); }).join(" ");
+  const baseY = ax.Y(0);
+  const areaPts = ax.X(0)+","+baseY+" "+ptsReal+" "+ax.X(data.length-1)+","+baseY;
+
+  let gridSvg = "";
+  ax.scale.ticks.forEach(function(val){
+    const yy = ax.Y(val);
+    gridSvg += '<line x1="'+ax.padL+'" y1="'+yy+'" x2="'+(ax.w-ax.padR)+'" y2="'+yy+'" stroke="#242C3D" stroke-width="1" stroke-dasharray="2 3"/>';
+    gridSvg += '<text x="'+(ax.padL-8)+'" y="'+(yy+3)+'" text-anchor="end" font-size="9" fill="#6B7280" font-family="ui-monospace,monospace">'+fmtCompact(val)+'</text>';
+  });
+
+  let xTicksSvg = "";
+  const skip = data.length>16 ? Math.ceil(data.length/16) : 1;
+  data.forEach(function(d,i){
+    if(i%skip===0 || i===data.length-1){
+      xTicksSvg += '<text x="'+ax.X(i)+'" y="'+(ax.h-ax.padB+16)+'" text-anchor="middle" font-size="9" fill="#6B7280" font-family="ui-monospace,monospace">'+d.dia+'</text>';
+    }
+  });
+
+  let objSvg = "";
+  if(objetivoMensual>0){
+    const yy = ax.Y(objetivoMensual);
+    objSvg = '<line x1="'+ax.padL+'" y1="'+yy+'" x2="'+(ax.w-ax.padR)+'" y2="'+yy+'" stroke="#8A8272" stroke-width="1.5" stroke-dasharray="2 3"/>' +
+      '<text x="'+(ax.w-ax.padR)+'" y="'+(yy-4)+'" text-anchor="end" font-size="9" fill="#8A8272" font-family="ui-monospace,monospace">Objetivo mes '+fmtCompact(objetivoMensual)+'</text>';
+  }
+
+  let endLabels = "";
+  if(data.length>0){
+    const last = data[data.length-1];
+    const xi = ax.X(data.length-1);
+    endLabels += '<circle cx="'+xi+'" cy="'+ax.Y(last.Real)+'" r="3" fill="'+colorReal+'"/>';
+    endLabels += '<text x="'+Math.min(xi+6,ax.w-ax.padR-2)+'" y="'+(ax.Y(last.Real)-6)+'" font-size="10" font-weight="600" fill="'+colorReal+'" font-family="ui-monospace,monospace" text-anchor="'+(xi>ax.w-90?'end':'start')+'">'+fmtCompact(last.Real)+'</text>';
+    endLabels += '<circle cx="'+xi+'" cy="'+ax.Y(last.RitmoObjetivo)+'" r="3" fill="'+colorObj+'"/>';
+  }
+
+  return '<svg viewBox="0 0 '+ax.w+' '+ax.h+'" width="100%" height="240" preserveAspectRatio="xMidYMid meet">' +
+    gridSvg +
+    '<polygon points="'+areaPts+'" fill="'+colorReal+'" fill-opacity="0.10" stroke="none"/>' +
+    '<line x1="'+ax.padL+'" y1="'+(ax.h-ax.padB)+'" x2="'+(ax.w-ax.padR)+'" y2="'+(ax.h-ax.padB)+'" stroke="#3A4254" stroke-width="1"/>' +
+    xTicksSvg +
+    objSvg +
+    '<text x="'+ax.padL+'" y="12" font-size="9" fill="#6B7280" font-family="system-ui,sans-serif">Ventas acumuladas (€) · escala cada 10.000 €</text>' +
+    '<text x="'+(ax.w-ax.padR)+'" y="'+(ax.h-4)+'" text-anchor="end" font-size="9" fill="#6B7280" font-family="system-ui,sans-serif">Día laborable del mes</text>' +
+    '<polyline points="'+ptsObj+'" fill="none" stroke="'+colorObj+'" stroke-width="2" stroke-dasharray="5 4"/>' +
+    '<polyline points="'+ptsReal+'" fill="none" stroke="'+colorReal+'" stroke-width="2.5"/>' +
+    endLabels +
+    '</svg>' +
+    '<div style="display:flex;gap:16px;font-size:11px;margin-top:6px;color:#9CA3AF">' +
+    '<span><span style="display:inline-block;width:9px;height:9px;border-radius:5px;background:'+colorObj+';margin-right:6px"></span>Ritmo objetivo</span>' +
+    '<span><span style="display:inline-block;width:9px;height:9px;border-radius:5px;background:'+colorReal+';margin-right:6px"></span>Real</span>' +
+    (objetivoMensual>0 ? '<span><span style="display:inline-block;width:14px;height:0;border-top:1.5px dashed #8A8272;margin-right:6px;transform:translateY(-3px)"></span>Objetivo mes</span>' : '') +
+    '</div>';
+}
+
+function drawChartCanvas(ctx, x0, y0, w, h, data, colorReal, colorObj, objetivoMensual){
+  const padL=58, padR=16, padT=18, padB=28;
+  const plotW = w-padL-padR, plotH = h-padT-padB;
+  let maxVal = 1;
+  data.forEach(function(d){ maxVal = Math.max(maxVal, d.Real, d.RitmoObjetivo); });
+  if(objetivoMensual>0) maxVal = Math.max(maxVal, objetivoMensual);
+  const scale = computeChartScale(maxVal);
+  const stepX = data.length>1 ? plotW/(data.length-1) : 0;
+  function X(i){ return x0+padL+i*stepX; }
+  function Y(v){ return y0+padT+plotH-(v/scale.topValue)*plotH; }
+
+  ctx.textAlign="left";
+  scale.ticks.forEach(function(val){
+    const yy = Y(val);
+    ctx.strokeStyle = "#242C3D"; ctx.lineWidth = 1; ctx.setLineDash([2,3]);
+    ctx.beginPath(); ctx.moveTo(x0+padL,yy); ctx.lineTo(x0+w-padR,yy); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "#6B7280"; ctx.font = "9px monospace"; ctx.textAlign="right";
+    ctx.fillText(fmtCompact(val), x0+padL-8, yy+3);
+    ctx.textAlign="left";
+  });
+
+  if(data.length>0){
+    ctx.fillStyle = colorReal; ctx.globalAlpha = 0.10;
+    ctx.beginPath();
+    ctx.moveTo(X(0), Y(0));
+    data.forEach(function(d,i){ ctx.lineTo(X(i), Y(d.Real)); });
+    ctx.lineTo(X(data.length-1), Y(0));
+    ctx.closePath(); ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  ctx.strokeStyle = "#3A4254"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(x0+padL,y0+h-padB); ctx.lineTo(x0+w-padR,y0+h-padB); ctx.stroke();
+
+  const skip = data.length>16 ? Math.ceil(data.length/16) : 1;
+  ctx.fillStyle = "#6B7280"; ctx.font = "9px monospace"; ctx.textAlign="center";
+  data.forEach(function(d,i){
+    if(i%skip===0 || i===data.length-1){
+      ctx.fillText(String(d.dia), X(i), y0+h-padB+16);
+    }
+  });
+  ctx.textAlign="left";
+  ctx.fillStyle = "#6B7280"; ctx.font = "9px sans-serif";
+  ctx.fillText("Ventas acumuladas (€) · escala cada 10.000 €", x0+padL, y0+12);
+  ctx.textAlign="right";
+  ctx.fillText("Día laborable del mes", x0+w-padR, y0+h-2);
+  ctx.textAlign="left";
+
+  if(objetivoMensual>0){
+    const yy = Y(objetivoMensual);
+    ctx.strokeStyle = "#8A8272"; ctx.lineWidth = 1.5; ctx.setLineDash([2,3]);
+    ctx.beginPath(); ctx.moveTo(x0+padL,yy); ctx.lineTo(x0+w-padR,yy); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "#8A8272"; ctx.font = "9px monospace"; ctx.textAlign="right";
+    ctx.fillText("Objetivo mes "+fmtCompact(objetivoMensual), x0+w-padR, yy-5);
+    ctx.textAlign="left";
+  }
+
+  function drawLine(color, dashed, key){
+    ctx.strokeStyle = color; ctx.lineWidth = dashed?2:2.5;
+    ctx.setLineDash(dashed ? [5,4] : []);
+    ctx.beginPath();
+    data.forEach(function(d,i){
+      const xx = X(i), yy = Y(d[key]);
+      if(i===0) ctx.moveTo(xx,yy); else ctx.lineTo(xx,yy);
+    });
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  drawLine(colorObj, true, "RitmoObjetivo");
+  drawLine(colorReal, false, "Real");
+
+  if(data.length>0){
+    const last = data[data.length-1];
+    const xi = X(data.length-1);
+    ctx.fillStyle = colorReal;
+    ctx.beginPath(); ctx.arc(xi, Y(last.Real), 3, 0, Math.PI*2); ctx.fill();
+    ctx.font = "bold 10px monospace";
+    ctx.textAlign = xi > x0+w-100 ? "right" : "left";
+    ctx.fillText(fmtCompact(last.Real), xi + (xi>x0+w-100?-6:6), Y(last.Real)-7);
+    ctx.textAlign = "left";
+    ctx.fillStyle = colorObj;
+    ctx.beginPath(); ctx.arc(xi, Y(last.RitmoObjetivo), 3, 0, Math.PI*2); ctx.fill();
+  }
+
+  const legendY = y0+h+18;
+  ctx.fillStyle = colorObj; ctx.fillRect(x0+padL, legendY-8, 9, 9);
+  ctx.fillStyle = "#9CA3AF"; ctx.font="11px sans-serif";
+  ctx.fillText("Ritmo objetivo", x0+padL+14, legendY);
+  ctx.fillStyle = colorReal; ctx.fillRect(x0+padL+130, legendY-8, 9, 9);
+  ctx.fillStyle = "#9CA3AF";
+  ctx.fillText("Real", x0+padL+144, legendY);
+  if(objetivoMensual>0){
+    ctx.strokeStyle = "#8A8272"; ctx.lineWidth = 1.5; ctx.setLineDash([2,3]);
+    ctx.beginPath(); ctx.moveTo(x0+padL+200, legendY-4); ctx.lineTo(x0+padL+216, legendY-4); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "#9CA3AF";
+    ctx.fillText("Objetivo mes", x0+padL+222, legendY);
+  }
+}
+
+/* ================= Estado ================= */
+const state = {
+  objetivos: {},
+  festivos: FESTIVOS_SEVILLA_2026.slice(),
+  entradas: {},
+  viewDate: new Date(),
+  tab: "registro",
+  showGoal: false, goalInput: "",
+  showDay: false, dayFecha: todayISO(), dayVentas: "", dayDevol: "",
+  showFestivos: false, nuevoFestivo: ""
+};
+
+(function cargarInicial(){
+  const p = cargarDatos();
+  if(p){
+    state.objetivos = p.objetivos || {};
+    state.festivos = (p.festivos && p.festivos.length) ? p.festivos : FESTIVOS_SEVILLA_2026.slice();
+    state.entradas = p.entradas || {};
+  }
+})();
+
+function guardarTodo(){
+  guardarDatos({ objetivos: state.objetivos, festivos: state.festivos, entradas: state.entradas });
+}
+
+/* ================= Cálculos derivados ================= */
+function derive(){
+  const key = monthKey(state.viewDate);
+  const year = state.viewDate.getFullYear();
+  const month = state.viewDate.getMonth();
+  const isCurrentMonth = key === monthKey(new Date());
+
+  const diasMes = [];
+  for(let i=0;i<daysInMonth(year,month);i++) diasMes.push(new Date(year,month,i+1));
+
+  const diasLaborablesMes = diasMes.filter(function(d){ return isWorkday(d, state.festivos); });
+
+  const objetivoMensual = state.objetivos[key] || 0;
+  const objetivoDiario = diasLaborablesMes.length>0 ? objetivoMensual/diasLaborablesMes.length : 0;
+
+  const now = new Date();
+  const hastaFecha = isCurrentMonth ? now : ((month < now.getMonth() || year < now.getFullYear()) ? diasMes[diasMes.length-1] : null);
+
+  const diasLaborablesTranscurridos = hastaFecha ? diasLaborablesMes.filter(function(d){ return d<=hastaFecha; }).length : 0;
+
+  const entradasDelMes = Object.keys(state.entradas)
+    .filter(function(fecha){ return fecha.slice(0,7)===key; })
+    .map(function(fecha){
+      const v = state.entradas[fecha];
+      const vg = v.ventasGlobales||0, dv = v.devoluciones||0;
+      return { fecha:fecha, ventasGlobales:vg, devoluciones:dv, neta: vg-dv };
+    })
+    .sort(function(a,b){ return a.fecha<b.fecha ? 1 : -1; });
+
+  let ventasTotalMes=0, ventasGlobalesTotalMes=0, devolucionesTotalMes=0;
+  entradasDelMes.forEach(function(e){ ventasTotalMes+=e.neta; ventasGlobalesTotalMes+=e.ventasGlobales; devolucionesTotalMes+=e.devoluciones; });
+
+  const pctDevolucionSobreObjetivo = objetivoMensual>0 ? (devolucionesTotalMes/objetivoMensual)*100 : 0;
+  const objetivoEsperadoAFecha = objetivoDiario * diasLaborablesTranscurridos;
+  const pctReal = objetivoMensual>0 ? (ventasTotalMes/objetivoMensual)*100 : 0;
+  const pctEsperado = objetivoMensual>0 ? (objetivoEsperadoAFecha/objetivoMensual)*100 : 0;
+  const diferenciaImporte = ventasTotalMes - objetivoEsperadoAFecha;
+  const diferenciaPct = pctReal - pctEsperado;
+  const pctMesTotal = objetivoMensual>0 ? Math.min(150,(ventasTotalMes/objetivoMensual)*100) : 0;
+  const pctObjetivoDiario = objetivoMensual>0 ? (objetivoDiario/objetivoMensual)*100 : 0;
+
+  const limite = isCurrentMonth ? now : diasMes[diasMes.length-1];
+  const workSet = {};
+  diasLaborablesMes.forEach(function(d){ if(!hastaFecha || d<=limite) workSet[toISO(d)] = true; });
+  const fechaMap = {};
+  entradasDelMes.forEach(function(e){ fechaMap[e.fecha] = (fechaMap[e.fecha]||0) + e.neta; });
+  const allDatesSet = Object.assign({}, workSet);
+  entradasDelMes.forEach(function(e){
+    if(!hastaFecha || new Date(e.fecha+"T00:00:00")<=limite) allDatesSet[e.fecha] = true;
+  });
+  const sortedDates = Object.keys(allDatesSet).sort();
+  let acumReal=0, acumEsperado=0;
+  const serieChart = sortedDates.map(function(iso){
+    acumReal += fechaMap[iso]||0;
+    if(workSet[iso]) acumEsperado += objetivoDiario;
+    return { dia: parseInt(iso.slice(8,10),10), Real:Math.round(acumReal), RitmoObjetivo:Math.round(acumEsperado) };
+  });
+
+  return { key:key, year:year, month:month, diasMes:diasMes, diasLaborablesMes:diasLaborablesMes,
+    objetivoMensual:objetivoMensual, objetivoDiario:objetivoDiario, diasLaborablesTranscurridos:diasLaborablesTranscurridos,
+    entradasDelMes:entradasDelMes, ventasTotalMes:ventasTotalMes, ventasGlobalesTotalMes:ventasGlobalesTotalMes,
+    devolucionesTotalMes:devolucionesTotalMes, pctDevolucionSobreObjetivo:pctDevolucionSobreObjetivo,
+    objetivoEsperadoAFecha:objetivoEsperadoAFecha, pctReal:pctReal, pctEsperado:pctEsperado,
+    diferenciaImporte:diferenciaImporte, diferenciaPct:diferenciaPct, pctMesTotal:pctMesTotal,
+    pctObjetivoDiario:pctObjetivoDiario, serieChart:serieChart };
+}
+
+/* ================= Acciones ================= */
+function cambiarMes(delta){
+  const d = new Date(state.viewDate); d.setDate(1); d.setMonth(d.getMonth()+delta); state.viewDate = d;
+  render();
+}
+function setTab(t){ state.tab = t; render(); }
+
+function abrirDia(fechaExistente){
+  const iso = fechaExistente || todayISO();
+  const e = state.entradas[iso];
+  state.dayFecha = iso;
+  state.dayVentas = e ? String(e.ventasGlobales) : "";
+  state.dayDevol = e ? String(e.devoluciones) : "";
+  state.showDay = true;
+  render();
+}
+function cerrarDia(){ state.showDay=false; render(); }
+function guardarDia(){
+  const ventas = parseFloat(String(state.dayVentas).replace(/,/g,"")) || 0;
+  const devol = parseFloat(String(state.dayDevol).replace(/,/g,"")) || 0;
+  if(!state.dayFecha) return;
+  state.entradas[state.dayFecha] = { ventasGlobales:ventas, devoluciones:devol };
+  guardarTodo();
+  state.showDay=false; state.dayVentas=""; state.dayDevol="";
+  render();
+}
+function borrarDia(iso){
+  delete state.entradas[iso];
+  guardarTodo();
+  render();
+}
+function onDayFechaInput(el){ state.dayFecha = el.value; }
+function onDayVentasInput(el){ state.dayVentas = el.value; updateNetaPreview(); }
+function onDayDevolInput(el){ state.dayDevol = el.value; updateNetaPreview(); }
+function updateNetaPreview(){
+  const neta = (parseFloat(state.dayVentas)||0) - (parseFloat(state.dayDevol)||0);
+  const el = document.getElementById("preview-neta");
+  if(el) el.textContent = fmtMoney(neta);
+}
+
+function abrirGoal(){
+  const d = derive();
+  state.goalInput = d.objetivoMensual ? String(d.objetivoMensual) : "";
+  state.showGoal = true;
+  render();
+}
+function cerrarGoal(){ state.showGoal=false; render(); }
+function onGoalInput(el){ state.goalInput = el.value; updateGoalPreview(); }
+function updateGoalPreview(){
+  const d = derive();
+  const val = (parseFloat(state.goalInput)||0) / (d.diasLaborablesMes.length || 1);
+  const el = document.getElementById("preview-objetivo-diario");
+  if(el) el.textContent = fmtMoney(val);
+}
+function guardarObjetivo(){
+  const d = derive();
+  const num = parseFloat(String(state.goalInput).replace(/,/g,"")) || 0;
+  state.objetivos[d.key] = num;
+  guardarTodo();
+  state.showGoal=false; state.goalInput="";
+  render();
+}
+
+function abrirFestivos(){ state.showFestivos=true; render(); }
+function cerrarFestivos(){ state.showFestivos=false; render(); }
+function onNuevoFestivoInput(el){ state.nuevoFestivo = el.value; }
+function agregarFestivo(){
+  if(!state.nuevoFestivo || state.festivos.indexOf(state.nuevoFestivo)!==-1) return;
+  state.festivos.push(state.nuevoFestivo);
+  state.festivos.sort();
+  guardarTodo();
+  state.nuevoFestivo="";
+  render();
+}
+function quitarFestivo(iso){
+  state.festivos = state.festivos.filter(function(f){ return f!==iso; });
+  guardarTodo();
+  render();
+}
+
+function descargarPDF(){ window.print(); }
+
+function descargarJPG(){
+  const d = derive();
+  const c = { bg:"#14181F", panel:"#1B2130", text:"#F5F2EA", sub:"#6B7280", green:"#3F8F5F", coral:"#E0693E", gold:"#D9A441" };
+  const W = 720, rowH = 34, headerH = 150, chartH = 300, statsH = 5*78, listHeaderH = 34;
+  const listH = Math.max(d.entradasDelMes.length,1)*rowH + 10;
+  const footerH = 34;
+  const H = headerH + chartH + statsH + listHeaderH + listH + footerH + 40;
+
+  const canvas = document.createElement("canvas");
+  const scale = 2;
+  canvas.width = W*scale; canvas.height = H*scale;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(scale,scale);
+
+  ctx.fillStyle = c.bg; ctx.fillRect(0,0,W,H);
+
+  let y = 36;
+  ctx.fillStyle = c.text; ctx.font = "bold 22px sans-serif";
+  ctx.fillText("Resumen de ventas", 32, y);
+  y += 22;
+  ctx.fillStyle = c.sub; ctx.font = "13px monospace";
+  ctx.fillText(MESES[d.month] + " " + d.year, 32, y);
+  y += 42;
+
+  ctx.fillStyle = c.text; ctx.font = "bold 32px monospace";
+  ctx.fillText(fmtMoney(d.ventasTotalMes), 32, y);
+  ctx.fillStyle = c.sub; ctx.font = "12px sans-serif";
+  ctx.fillText("ventas netas · " + fmtPct(d.pctReal) + " del objetivo (" + fmtMoney(d.objetivoMensual) + ")", 32, y+20);
+  y += 46;
+
+  if(d.serieChart.length>1 && d.objetivoMensual>0){
+    drawChartCanvas(ctx, 32, y, W-64, chartH-30, d.serieChart, d.diferenciaImporte<0?c.coral:c.green, c.gold, d.objetivoMensual);
+  } else {
+    ctx.fillStyle = c.sub; ctx.font = "12px sans-serif";
+    ctx.fillText("Sin datos suficientes para el gráfico.", 32, y+20);
+  }
+  y += chartH;
+
+  function statRow(label, value, pct, color){
+    ctx.fillStyle = c.panel; ctx.fillRect(32,y,W-64,62);
+    ctx.fillStyle = c.sub; ctx.font = "11px sans-serif";
+    ctx.fillText(label.toUpperCase(), 48, y+22);
+    ctx.fillStyle = color || c.text; ctx.font = "bold 19px monospace";
+    ctx.fillText(value, 48, y+47);
+    if(pct!==undefined){
+      ctx.textAlign="right"; ctx.fillText(pct, W-48, y+47); ctx.textAlign="left";
+    }
+    y += 78;
+  }
+
+  statRow("Venta diaria necesaria", fmtMoney(d.objetivoDiario), fmtPct(d.pctObjetivoDiario), c.gold);
+  statRow("Ventas esperadas a fecha", fmtMoney(d.objetivoEsperadoAFecha), fmtPct(d.pctEsperado), c.gold);
+  statRow("Ventas reales transcurridas", fmtMoney(d.ventasTotalMes), fmtPct(d.pctReal), c.text);
+  statRow("Diferencia vs. ritmo esperado",
+    (d.diferenciaImporte>=0?"+":"") + fmtMoney(d.diferenciaImporte),
+    (d.diferenciaPct>=0?"+":"") + fmtPct(d.diferenciaPct),
+    d.diferenciaImporte<0 ? c.coral : c.green);
+  statRow("Devoluciones del mes", fmtMoney(d.devolucionesTotalMes), fmtPct(d.pctDevolucionSobreObjetivo), c.coral);
+
+  y += 4;
+  ctx.fillStyle = c.sub; ctx.font = "11px sans-serif";
+  ctx.fillText("DETALLE DIARIO", 32, y);
+  y += 22;
+
+  if(d.entradasDelMes.length===0){
+    ctx.fillStyle = c.sub; ctx.font = "13px sans-serif";
+    ctx.fillText("Sin ventas registradas este mes.", 32, y+10);
+    y += rowH;
+  } else {
+    d.entradasDelMes.forEach(function(e){
+      const pctDia = d.objetivoMensual>0 ? (e.neta/d.objetivoMensual)*100 : 0;
+      const umbral = d.pctObjetivoDiario;
+      const dd = new Date(e.fecha+"T00:00:00");
+      ctx.fillStyle = c.panel; ctx.fillRect(32,y,W-64,rowH-6);
+      ctx.fillStyle = c.sub; ctx.font = "11px monospace";
+      ctx.fillText(dd.getDate()+" "+DIAS_SEMANA[dd.getDay()], 46, y+19);
+      ctx.fillStyle = c.text; ctx.font = "12px monospace";
+      ctx.fillText(fmtMoney(e.neta), 128, y+19);
+      if(e.devoluciones>0){
+        ctx.fillStyle = c.coral; ctx.font = "10px monospace";
+        ctx.fillText("dev. "+fmtMoney(e.devoluciones), 250, y+19);
+      }
+      ctx.fillStyle = pctDia>=umbral ? c.green : (pctDia>=umbral*0.7 ? c.gold : c.coral);
+      ctx.font = "bold 12px monospace"; ctx.textAlign="right";
+      ctx.fillText(fmtPct(pctDia), W-46, y+19); ctx.textAlign="left";
+      y += rowH;
+    });
+  }
+
+  y += 10;
+  ctx.fillStyle = c.sub; ctx.font = "10px sans-serif";
+  ctx.fillText("Generado el " + new Date().toLocaleDateString("es-ES"), 32, y);
+
+  const url = canvas.toDataURL("image/jpeg", 0.92);
+  const a = document.createElement("a");
+  a.href = url; a.download = "resumen-ventas-"+d.key+".jpg";
+  a.click();
+}
+
+/* ================= Render ================= */
+function render(){
+  const d = derive();
+  document.getElementById("root").innerHTML = buildHTML(d);
+}
+
+function buildHTML(d){
+  const c = { bg:"#14181F", panel:"#1B2130", panel2:"#232A3B", paper:"#F5F2EA", paperMuted:"#8A8272",
+    ink:"#1B2430", text:"#F5F2EA", sub:"#6B7280", green:"#3F8F5F", coral:"#E0693E", gold:"#D9A441" };
+
+  let html = '<div class="wrap">';
+
+  /* Header */
+  html += '<div class="row between" style="padding:2rem 1.25rem .75rem 1.25rem">';
+  html += '<div><div style="font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:'+c.sub+'">Panel de ventas</div>';
+  html += '<div style="font-size:1.5rem;font-weight:700;color:'+c.text+'">Mis Ventas</div></div>';
+  html += '<div class="row" style="gap:.25rem;color:'+c.text+'">';
+  html += '<button class="btn" style="padding:.5rem" onclick="cambiarMes(-1)" aria-label="Mes anterior">'+icon("chevronLeft",20,c.text)+'</button>';
+  html += '<div class="mono" style="font-size:.875rem;width:6rem;text-align:center;color:'+c.text+'">'+MESES[d.month].slice(0,3)+' '+d.year+'</div>';
+  html += '<button class="btn" style="padding:.5rem" onclick="cambiarMes(1)" aria-label="Mes siguiente">'+icon("chevronRight",20,c.text)+'</button>';
+  html += '</div></div>';
+
+  /* Datos base */
+  html += '<div class="row" style="gap:.5rem;padding:0 1.25rem 1rem 1.25rem">';
+  html += '<button class="btn card" style="flex:1;display:flex;align-items:center;gap:.5rem;padding:.6rem .75rem" onclick="abrirGoal()">';
+  html += icon("target",15,c.gold);
+  html += '<div style="text-align:left"><div style="font-size:10px;text-transform:uppercase;color:'+c.sub+'">Objetivo mes</div>';
+  html += '<div class="mono" style="font-size:.875rem;font-weight:600;color:'+c.text+'">'+(d.objetivoMensual ? fmtMoney(d.objetivoMensual) : "Definir")+'</div></div></button>';
+  html += '<button class="btn card" style="flex:1;display:flex;align-items:center;gap:.5rem;padding:.6rem .75rem" onclick="abrirFestivos()">';
+  html += icon("calendarOff",15,c.gold);
+  html += '<div style="text-align:left"><div style="font-size:10px;text-transform:uppercase;color:'+c.sub+'">Días laborables</div>';
+  html += '<div class="mono" style="font-size:.875rem;font-weight:600;color:'+c.text+'">'+d.diasLaborablesMes.length+' días</div></div></button>';
+  html += '</div>';
+
+  /* Tabs */
+  html += '<div class="row" style="gap:.25rem;padding:0 1.25rem 1rem 1.25rem">';
+  ["registro","analisis"].forEach(function(t){
+    const active = state.tab===t;
+    const label = t==="registro" ? "Registro" : "Análisis";
+    const ic = t==="registro" ? "listChecks" : "barChart";
+    html += '<button class="btn" style="flex:1;display:flex;align-items:center;justify-content:center;gap:.4rem;padding:.6rem;border-radius:.5rem;font-size:.875rem;font-weight:500;background:'+(active?c.gold:c.panel)+';color:'+(active?c.ink:c.sub)+'" onclick="setTab(\''+t+'\')">'+icon(ic,14)+' '+label+'</button>';
+  });
+  html += '</div>';
+
+  if(state.tab==="registro"){
+    /* Ticket resumen */
+    html += '<div style="margin:0 1.25rem">';
+    html += '<div style="position:relative;padding:1.5rem 1.5rem 1.25rem;background:'+c.paper+';border-radius:4px 4px 0 0;box-shadow:0 8px 24px rgba(0,0,0,.35)">';
+    html += '<div style="font-size:11px;letter-spacing:.25em;text-transform:uppercase;text-align:center;margin-bottom:.25rem;color:'+c.paperMuted+'">'+MESES[d.month]+' '+d.year+' · ventas netas</div>';
+    html += '<div style="text-align:center;margin-bottom:1rem"><span class="mono" style="font-weight:700;font-size:2.25rem;color:'+c.ink+'">'+fmtMoney(d.ventasTotalMes)+'</span></div>';
+    html += '<div style="position:relative;height:.75rem;border-radius:9999px;overflow:hidden;background:#E3DECF">';
+    html += '<div style="position:absolute;top:0;bottom:0;left:0;border-radius:9999px;transition:width .5s;width:'+Math.min(100,d.pctMesTotal)+'%;background:'+(d.diferenciaImporte<0?c.coral:c.green)+'"></div>';
+    if(d.objetivoMensual>0 && d.diasLaborablesMes.length>0){
+      html += '<div style="position:absolute;top:0;bottom:0;width:2px;left:'+Math.min(100,d.pctEsperado)+'%;background:'+c.ink+';opacity:.35"></div>';
+    }
+    html += '</div>';
+    html += '<div class="row between mono" style="margin-top:.4rem;font-size:11px;color:'+c.paperMuted+'">';
+    html += '<span>'+(d.objetivoMensual>0 ? fmtPct(d.pctReal)+" del objetivo" : "Define un objetivo")+'</span>';
+    if(d.objetivoMensual>0) html += '<span>'+fmtMoney(d.objetivoMensual)+'</span>';
+    html += '</div></div>';
+    html += '<div style="height:10px;background:linear-gradient(-45deg,'+c.bg+' 6px,transparent 0),linear-gradient(45deg,'+c.bg+' 6px,'+c.paper+' 0);background-size:12px 12px;background-position:left top;background-repeat:repeat-x"></div>';
+    html += '</div>';
+
+    /* Lista de días */
+    html += '<div style="padding:1.5rem 1.25rem 0 1.25rem">';
+    html += '<div class="row between" style="margin-bottom:.75rem">';
+    html += '<div style="font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:'+c.sub+'">Ventas diarias</div>';
+    html += '<div class="mono" style="font-size:11px;color:'+c.sub+'">'+d.entradasDelMes.length+' días</div></div>';
+
+    if(d.entradasDelMes.length===0){
+      html += '<div style="text-align:center;padding:2.5rem 0;border-radius:.5rem;border:1px dashed #2A3140">';
+      html += '<div style="font-size:.875rem;color:'+c.sub+'">Aún no hay ventas registradas.</div>';
+      html += '<div style="font-size:.75rem;margin-top:.25rem;color:#4B5563">Toca + para registrar el día.</div></div>';
+    } else {
+      html += '<div style="display:flex;flex-direction:column;gap:.5rem">';
+      d.entradasDelMes.forEach(function(e){
+        const dd = new Date(e.fecha+"T00:00:00");
+        html += '<div class="row between card" style="padding:.75rem 1rem">';
+        html += '<button class="btn row" style="flex:1;text-align:left;gap:.75rem" onclick="abrirDia(\''+e.fecha+'\')">';
+        html += '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;width:2.75rem;height:2.75rem;border-radius:.375rem;font-size:10px;line-height:1;background:'+c.panel2+';color:#9CA3AF">';
+        html += '<span style="font-size:.75rem;font-weight:700;color:'+c.gold+'">'+dd.getDate()+'</span><span>'+DIAS_SEMANA[dd.getDay()]+'</span></div>';
+        html += '<div><div class="mono" style="font-weight:600;font-size:15px;color:'+c.text+'">'+fmtMoney(e.neta)+'</div>';
+        html += '<div style="font-size:.75rem;color:'+c.sub+'">venta '+fmtMoney(e.ventasGlobales);
+        if(e.devoluciones>0) html += ' <span style="color:'+c.coral+'">· dev. '+fmtMoney(e.devoluciones)+'</span>';
+        html += '</div></div></button>';
+        html += '<div class="row" style="gap:.25rem">';
+        html += '<button class="btn" style="padding:.5rem;opacity:.6;color:'+c.sub+'" onclick="abrirDia(\''+e.fecha+'\')" aria-label="Editar">'+icon("pencil",15)+'</button>';
+        html += '<button class="btn" style="padding:.5rem;opacity:.6;color:'+c.coral+'" onclick="borrarDia(\''+e.fecha+'\')" aria-label="Eliminar">'+icon("trash",15)+'</button>';
+        html += '</div></div>';
+      });
+      html += '</div>';
+    }
+    html += '</div>';
+  } else {
+    /* ANÁLISIS */
+    html += '<div style="padding:0 1.25rem">';
+
+    html += '<div class="row" style="gap:.5rem;margin-bottom:1rem">';
+    html += '<button class="btn" style="flex:1;display:flex;align-items:center;justify-content:center;gap:.4rem;padding:.6rem;border-radius:.5rem;font-size:.875rem;font-weight:500;background:'+c.panel+';color:'+c.text+'" onclick="descargarPDF()">'+icon("fileText",14)+' Descargar PDF</button>';
+    html += '<button class="btn" style="flex:1;display:flex;align-items:center;justify-content:center;gap:.4rem;padding:.6rem;border-radius:.5rem;font-size:.875rem;font-weight:500;background:'+c.panel+';color:'+c.text+'" onclick="descargarJPG()">'+icon("image",14)+' Descargar JPG</button>';
+    html += '</div>';
+
+    html += '<div class="card" style="padding:1rem;margin-bottom:1rem">';
+    html += '<div style="font-size:11px;letter-spacing:.2em;text-transform:uppercase;margin-bottom:.75rem;color:'+c.sub+'">Progreso acumulado del mes</div>';
+    if(d.serieChart.length>1 && d.objetivoMensual>0){
+      html += miniChartSVG(d.serieChart, d.diferenciaImporte<0?c.coral:c.green, c.gold, d.objetivoMensual);
+    } else {
+      html += '<div style="text-align:center;padding:2rem 0;font-size:.875rem;color:'+c.sub+'">'+(d.objetivoMensual>0 ? "Registra ventas para ver el gráfico." : "Define primero el objetivo del mes.")+'</div>';
+    }
+    html += '</div>';
+
+    function statCard(label, value, pct, valueColor, pctColor, note, bgOverride, borderOverride){
+      let s = '<div style="border-radius:.5rem;padding:1rem;margin-bottom:.5rem;background:'+(bgOverride||c.panel)+(borderOverride?';border:1px solid '+borderOverride:'')+'">';
+      s += '<div style="font-size:10px;text-transform:uppercase;letter-spacing:.03em;margin-bottom:.25rem;color:'+c.sub+'">'+label+'</div>';
+      s += '<div class="row between" style="align-items:baseline">';
+      s += '<span class="mono" style="font-weight:700;font-size:1.25rem;color:'+valueColor+'">'+value+'</span>';
+      s += '<span class="mono" style="font-size:.875rem;color:'+pctColor+'">'+pct+'</span></div>';
+      if(note) s += '<div style="font-size:10px;margin-top:.25rem;color:'+c.sub+'">'+note+'</div>';
+      s += '</div>';
+      return s;
+    }
+
+    html += statCard("Venta diaria necesaria (ritmo exacto)", fmtMoney(d.objetivoDiario), fmtPct(d.pctObjetivoDiario), c.text, c.gold,
+      'por cada uno de los '+d.diasLaborablesMes.length+' días laborables · % que representa sobre el objetivo del mes');
+    html += statCard("Ventas esperadas a fecha (ritmo exacto)", fmtMoney(d.objetivoEsperadoAFecha), fmtPct(d.pctEsperado), c.text, c.gold);
+    html += statCard("Ventas reales transcurridas (netas)", fmtMoney(d.ventasTotalMes), fmtPct(d.pctReal), c.text, c.text);
+
+    const diffColor = d.diferenciaImporte<0 ? c.coral : c.green;
+    html += statCard("Diferencia (real vs. ritmo esperado)",
+      (d.diferenciaImporte>=0?"+":"")+fmtMoney(d.diferenciaImporte),
+      (d.diferenciaPct>=0?"+":"")+fmtPct(d.diferenciaPct),
+      diffColor, diffColor, null,
+      d.diferenciaImporte<0 ? "rgba(224,105,62,0.12)" : "rgba(63,143,95,0.12)",
+      diffColor+"33");
+
+    html += statCard("Devoluciones del mes", fmtMoney(d.devolucionesTotalMes), fmtPct(d.pctDevolucionSobreObjetivo), c.coral, c.coral,
+      '% sobre el objetivo mensual · ventas globales del mes: '+fmtMoney(d.ventasGlobalesTotalMes));
+
+    html += '<div style="margin:1rem 0">';
+    html += '<div style="font-size:11px;letter-spacing:.2em;text-transform:uppercase;margin-bottom:.75rem;color:'+c.sub+'">Detalle diario · % sobre el objetivo mensual</div>';
+    if(d.objetivoMensual===0){
+      html += '<div style="text-align:center;padding:1.5rem 0;font-size:.875rem;border-radius:.5rem;border:1px dashed #2A3140;color:'+c.sub+'">Define el objetivo mensual para ver el % diario.</div>';
+    } else if(d.entradasDelMes.length===0){
+      html += '<div style="text-align:center;padding:1.5rem 0;font-size:.875rem;border-radius:.5rem;border:1px dashed #2A3140;color:'+c.sub+'">Sin ventas registradas aún.</div>';
+    } else {
+      html += '<div style="display:flex;flex-direction:column;gap:.4rem">';
+      d.entradasDelMes.forEach(function(e){
+        const pctDia = d.objetivoMensual>0 ? (e.neta/d.objetivoMensual)*100 : 0;
+        const umbral = d.pctObjetivoDiario;
+        const dd = new Date(e.fecha+"T00:00:00");
+        const pctColor = pctDia>=umbral ? c.green : (pctDia>=umbral*0.7 ? c.gold : c.coral);
+        html += '<div class="row between card" style="padding:.6rem .75rem">';
+        html += '<div class="row" style="gap:.6rem">';
+        html += '<span class="mono" style="font-size:.75rem;width:3.5rem;color:'+c.sub+'">'+dd.getDate()+' '+DIAS_SEMANA[dd.getDay()]+'</span>';
+        html += '<div><div class="mono" style="font-size:.875rem;color:'+c.text+'">'+fmtMoney(e.neta)+'</div>';
+        if(e.devoluciones>0) html += '<div class="mono" style="font-size:10px;color:'+c.coral+'">dev. '+fmtMoney(e.devoluciones)+'</div>';
+        html += '</div></div>';
+        html += '<span class="mono" style="font-size:.75rem;font-weight:600;padding:.25rem .5rem;border-radius:.25rem;color:'+pctColor+';background:'+pctColor+'1A">'+fmtPct(pctDia)+'</span>';
+        html += '</div>';
+      });
+      html += '</div>';
+    }
+    html += '</div>';
+
+    html += '</div>';
+  }
+
+  html += '<button class="fab" onclick="abrirDia(null)" aria-label="Registrar día">'+icon("plus",26)+'</button>';
+  html += '</div>'; /* fin wrap */
+
+  /* Modal día */
+  if(state.showDay){
+    html += '<div class="modal-overlay" onclick="cerrarDia()">';
+    html += '<div class="modal" onclick="event.stopPropagation()">';
+    html += '<div class="row between" style="margin-bottom:1.25rem"><div style="font-size:1rem;font-weight:600;color:'+c.text+'">Ventas del día</div>';
+    html += '<button class="btn" style="color:'+c.sub+'" onclick="cerrarDia()">'+icon("x",20)+'</button></div>';
+
+    html += '<div class="label">Fecha</div>';
+    html += '<input type="date" value="'+esc(state.dayFecha)+'" oninput="onDayFechaInput(this)" class="mono field" style="margin:.25rem 0 1rem 0;color:'+c.text+'" />';
+
+    html += '<div class="label">Ventas globales del día</div>';
+    html += '<div class="row field" style="gap:.5rem;margin:.25rem 0 1rem 0">';
+    html += '<span class="mono" style="color:'+c.gold+'">€</span>';
+    html += '<input autofocus inputmode="decimal" value="'+esc(state.dayVentas)+'" oninput="onDayVentasInput(this)" placeholder="0" class="mono" style="background:transparent;border:none;outline:none;font-size:1.125rem;color:'+c.text+'" />';
+    html += '</div>';
+
+    html += '<div class="label">Devoluciones de mercancía</div>';
+    html += '<div class="row field" style="gap:.5rem;margin:.25rem 0 .5rem 0">';
+    html += '<span class="mono" style="color:'+c.coral+'">&minus;€</span>';
+    html += '<input inputmode="decimal" value="'+esc(state.dayDevol)+'" oninput="onDayDevolInput(this)" placeholder="0" class="mono" style="background:transparent;border:none;outline:none;font-size:1.125rem;color:'+c.text+'" />';
+    html += '</div>';
+
+    const netaInicial = (parseFloat(state.dayVentas)||0)-(parseFloat(state.dayDevol)||0);
+    html += '<div class="mono" style="font-size:.75rem;margin-bottom:1.5rem;color:'+c.sub+'">Venta neta: <span id="preview-neta" style="color:'+c.text+'">'+fmtMoney(netaInicial)+'</span></div>';
+
+    html += '<button class="btn" style="width:100%;display:flex;align-items:center;justify-content:center;gap:.5rem;padding:.75rem;border-radius:.5rem;font-weight:600;background:'+c.green+';color:'+c.text+'" onclick="guardarDia()">'+icon("check",18)+' Guardar día</button>';
+    html += '</div></div>';
+  }
+
+  /* Modal objetivo */
+  if(state.showGoal){
+    html += '<div class="modal-overlay" onclick="cerrarGoal()">';
+    html += '<div class="modal" onclick="event.stopPropagation()">';
+    html += '<div class="row between" style="margin-bottom:1.25rem"><div style="font-size:1rem;font-weight:600;color:'+c.text+'">Objetivo · '+MESES[d.month]+' '+d.year+'</div>';
+    html += '<button class="btn" style="color:'+c.sub+'" onclick="cerrarGoal()">'+icon("x",20)+'</button></div>';
+
+    html += '<div class="label">Meta de ventas del mes</div>';
+    html += '<div class="row field" style="gap:.5rem;margin:.25rem 0 .5rem 0">';
+    html += '<span class="mono" style="color:'+c.gold+'">€</span>';
+    html += '<input autofocus inputmode="decimal" value="'+esc(state.goalInput)+'" oninput="onGoalInput(this)" placeholder="0" class="mono" style="background:transparent;border:none;outline:none;font-size:1.125rem;color:'+c.text+'" />';
+    html += '</div>';
+
+    const previewGoal = (parseFloat(state.goalInput)||0)/(d.diasLaborablesMes.length||1);
+    html += '<div class="mono" style="font-size:.75rem;margin-bottom:1.5rem;color:'+c.sub+'">'+d.diasLaborablesMes.length+' días laborables &rarr; objetivo diario &asymp; <span id="preview-objetivo-diario" style="color:'+c.text+'">'+fmtMoney(previewGoal)+'</span></div>';
+
+    html += '<button class="btn" style="width:100%;display:flex;align-items:center;justify-content:center;gap:.5rem;padding:.75rem;border-radius:.5rem;font-weight:600;background:'+c.gold+';color:'+c.ink+'" onclick="guardarObjetivo()">'+icon("check",18)+' Guardar objetivo</button>';
+    html += '</div></div>';
+  }
+
+  /* Modal festivos */
+  if(state.showFestivos){
+    html += '<div class="modal-overlay" onclick="cerrarFestivos()">';
+    html += '<div class="modal" onclick="event.stopPropagation()">';
+    html += '<div class="row between" style="margin-bottom:.25rem"><div style="font-size:1rem;font-weight:600;color:'+c.text+'">Días festivos</div>';
+    html += '<button class="btn" style="color:'+c.sub+'" onclick="cerrarFestivos()">'+icon("x",20)+'</button></div>';
+    html += '<div style="font-size:.75rem;margin-bottom:1rem;color:'+c.sub+'">Se descuentan de lunes a viernes para calcular los días laborables. Preconfigurado con el calendario de Sevilla 2026 — ajústalo si tu ciudad o año difieren.</div>';
+
+    html += '<div class="row" style="gap:.5rem;margin-bottom:1rem">';
+    html += '<input type="date" value="'+esc(state.nuevoFestivo)+'" oninput="onNuevoFestivoInput(this)" class="mono field" style="flex:1;color:'+c.text+'" />';
+    html += '<button class="btn" style="padding:.6rem 1rem;border-radius:.5rem;font-weight:600;background:'+c.gold+';color:'+c.ink+'" onclick="agregarFestivo()">'+icon("plus",16)+'</button>';
+    html += '</div>';
+
+    html += '<div style="display:flex;flex-direction:column;gap:.4rem">';
+    state.festivos.slice().sort().forEach(function(f){
+      const dd = new Date(f+"T00:00:00");
+      html += '<div class="row between" style="padding:.5rem .75rem;border-radius:.5rem;background:'+c.panel2+'">';
+      html += '<span class="mono" style="font-size:.875rem;color:'+c.text+'">'+dd.getDate()+' '+MESES[dd.getMonth()]+' '+dd.getFullYear()+' <span style="color:'+c.sub+'">· '+DIAS_SEMANA[dd.getDay()]+'</span></span>';
+      html += '<button class="btn" style="padding:.25rem;color:'+c.coral+'" onclick="quitarFestivo(\''+f+'\')">'+icon("x",15)+'</button>';
+      html += '</div>';
+    });
+    html += '</div></div></div>';
+  }
+
+  /* Bloque imprimible */
+  html += '<div id="resumen-imprimible" style="display:none">';
+  html += '<div style="padding:28px;background:#fff;color:#111;font-family:system-ui,sans-serif">';
+  html += '<h1 style="font-size:20px;margin-bottom:2px">Resumen de ventas — '+MESES[d.month]+' '+d.year+'</h1>';
+  html += '<p style="font-size:11px;color:#666;margin-bottom:18px">Generado el '+new Date().toLocaleDateString("es-ES")+'</p>';
+  html += '<table style="width:100%;border-collapse:collapse;margin-bottom:22px;font-size:13px"><tbody>';
+  function printRow(label, value){
+    return '<tr><td style="padding:6px 8px;border-bottom:1px solid #ddd;color:#555">'+label+'</td><td style="padding:6px 8px;border-bottom:1px solid #ddd;text-align:right;font-weight:600">'+value+'</td></tr>';
+  }
+  html += printRow("Objetivo mensual", fmtMoney(d.objetivoMensual));
+  html += printRow("Días laborables", String(d.diasLaborablesMes.length));
+  html += printRow("Venta diaria necesaria (ritmo exacto)", fmtMoney(d.objetivoDiario)+" · "+fmtPct(d.pctObjetivoDiario));
+  html += printRow("Ventas esperadas a fecha", fmtMoney(d.objetivoEsperadoAFecha)+" · "+fmtPct(d.pctEsperado));
+  html += printRow("Ventas reales transcurridas", fmtMoney(d.ventasTotalMes)+" · "+fmtPct(d.pctReal));
+  html += printRow("Diferencia vs. ritmo esperado", (d.diferenciaImporte>=0?"+":"")+fmtMoney(d.diferenciaImporte)+" · "+(d.diferenciaPct>=0?"+":"")+fmtPct(d.diferenciaPct));
+  html += printRow("Devoluciones del mes", fmtMoney(d.devolucionesTotalMes)+" · "+fmtPct(d.pctDevolucionSobreObjetivo)+" s/objetivo");
+  html += '</tbody></table>';
+  html += '<h2 style="font-size:14px;margin-bottom:8px">Progreso acumulado del mes</h2>';
+  if(d.serieChart.length>1 && d.objetivoMensual>0){
+    html += '<div style="margin-bottom:22px">'+miniChartSVG(d.serieChart, d.diferenciaImporte<0?"#E0693E":"#3F8F5F", "#D9A441", d.objetivoMensual)+'</div>';
+  }
+  html += '<h2 style="font-size:14px;margin-bottom:8px">Detalle diario</h2>';
+  html += '<table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr>';
+  ["Fecha","Venta neta","Devolución","% objetivo mes"].forEach(function(th){
+    html += '<th style="padding:6px 8px;border-bottom:2px solid #333;text-align:left;font-size:11px;text-transform:uppercase;color:#555">'+th+'</th>';
+  });
+  html += '</tr></thead><tbody>';
+  if(d.entradasDelMes.length===0){
+    html += '<tr><td style="padding:6px 8px;border-bottom:1px solid #eee" colspan="4">Sin ventas registradas este mes.</td></tr>';
+  } else {
+    d.entradasDelMes.forEach(function(e){
+      const pctDia = d.objetivoMensual>0 ? (e.neta/d.objetivoMensual)*100 : 0;
+      const dd = new Date(e.fecha+"T00:00:00");
+      html += '<tr>';
+      html += '<td style="padding:6px 8px;border-bottom:1px solid #eee">'+dd.getDate()+' '+MESES[dd.getMonth()].slice(0,3)+'</td>';
+      html += '<td style="padding:6px 8px;border-bottom:1px solid #eee">'+fmtMoney(e.neta)+'</td>';
+      html += '<td style="padding:6px 8px;border-bottom:1px solid #eee">'+(e.devoluciones>0?fmtMoney(e.devoluciones):"—")+'</td>';
+      html += '<td style="padding:6px 8px;border-bottom:1px solid #eee">'+fmtPct(pctDia)+'</td>';
+      html += '</tr>';
+    });
+  }
+  html += '</tbody></table></div></div>';
+
+  return html;
+}
+
+render();
+</script>
+</body>
+</html>
